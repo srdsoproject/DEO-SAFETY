@@ -1,3 +1,4 @@
+#inspectionviewer
 from __future__ import annotations
 import io
 import os
@@ -64,6 +65,9 @@ st.set_page_config(
 )
 
 TIMESTAMP_COL_NAME = "Timestamp of Compliance"
+
+# ---- External Safety Inspection form ----
+SAFETY_FORM_URL = "https://safetyinspectionform.netlify.app/"
 
 # ---- "Inspections" sheet config (used by the WhatsApp report generator tab) ----
 _gs_secrets = st.secrets.get("google_sheets", {})
@@ -368,6 +372,7 @@ DEFAULT_SESSION_STATE = {
     "user": lambda: None,
     "df": lambda: None,
     "feedback_submitting": lambda: False,
+    "_default_tab_applied": lambda: False,  # used to open "View Records" once after login
 }
 for _key, _default_factory in DEFAULT_SESSION_STATE.items():
     if _key not in st.session_state:
@@ -506,6 +511,7 @@ if not st.session_state.logged_in:
                 user = login(email, password)
                 if user:
                     st.session_state.logged_in = True
+                    st.session_state["_default_tab_applied"] = False  # open View Records after login
                     st.session_state.user = user
                     st.session_state.captcha_fail_count = 0
                     new_captcha()  # burn this CAPTCHA so it can't be replayed
@@ -720,6 +726,7 @@ st.sidebar.markdown(f"📧 {st.session_state.user['email']}")
 if st.sidebar.button("🚪 Logout", use_container_width=True):
     st.session_state.logged_in = False
     st.session_state.user = None
+    st.session_state["_default_tab_applied"] = False  # next login opens View Records again
     st.rerun()
 
 # =========================================================================
@@ -945,7 +952,7 @@ SUBHEAD_LIST = {
 INSPECTION_BY_LIST = [""] + ["HQ OFFICER CCE/CR", 'DRM/SUR', 'ADRM', 'Sr.DSO', 'Sr.DOM', 'Sr.DEN/S', 'Sr.DEN/C', 'Sr.DEN/Co', 'Sr.DSTE',
                               'Sr.DEE/TRD', 'Sr.DEE/G', 'Sr.DEE/TRO', 'Sr.DME', 'Sr.DCM', 'Sr.DPO', 'Sr.DFM', 'Sr.DMM', 'DSC',
                               'DME', 'DEE/TRD', 'DFM', 'DSTE/HQ', 'DSTE/KLBG', 'ADEN/T/SUR', 'ADEN/W/SUR', 'ADEN/KWV',
-                              'ADEN/PVR', 'ADEN/LUR', 'ADEN/KLBG', 'ADSTE/SUR', 'ADSTE/I/KWV', 'ADSTE/II/KWV', 'ADSTE/KLBG', 'DSTE/SUR'
+                              'ADEN/PVR', 'ADEN/LUR', 'ADEN/KLBG', 'ADSTE/SUR', 'ADSTE/I/KWV', 'ADSTE/II/KWV', 'ADSTE/KLBG', 'DSTE/SUR',
                               'ADME/SUR', 'AOM/GD', 'AOM/GEN', 'ACM/Cog', 'ACM/T&C', 'ACM/GD', 'APO/GEN', 'APO/WEL',
                               'ADFM/I', 'ADFM/II', 'ASC', 'ADSO/SUR', "ADME/WADI", 'DEN/TRACK', 'SAFETY TEAM']
 
@@ -1463,12 +1470,86 @@ if st.session_state.df is None:
 # =========================================================================
 # MAIN TABS
 # =========================================================================
-tabs = st.tabs(["📝 View Records", "📊 Analytics", "📨 Inspections", " 💡Smart Analysis", "🤖 Ask SARAL"])
+TAB_SAFETY = "🛡️ Safety Inspection"
+TAB_VIEW = "📝 View Records"
+TAB_ANALYTICS = "📊 Analytics"
+TAB_INSPECTIONS = "📨 Inspections"
+TAB_NEW = "🆕 New Features"
+
+_tab_labels = [TAB_SAFETY, TAB_VIEW, TAB_ANALYTICS, TAB_INSPECTIONS, TAB_NEW]
+
+# Safety Inspection is the first (leftmost) tab, but "View Records" must be the
+# tab that is open after login, because that is where users do most of their work.
+try:
+    # Newer Streamlit versions support choosing the default tab directly
+    tab_safety, tab_view, tab_analytics, tab_insp, tab_new = st.tabs(
+        _tab_labels, default=TAB_VIEW
+    )
+except TypeError:
+    # Older Streamlit: no `default` argument -> create tabs normally and
+    # auto-click "View Records" once per login using a tiny JS snippet.
+    tab_safety, tab_view, tab_analytics, tab_insp, tab_new = st.tabs(_tab_labels)
+    if not st.session_state.get("_default_tab_applied", False):
+        st.session_state["_default_tab_applied"] = True
+        import streamlit.components.v1 as components
+        components.html(
+            """
+            <script>
+            (function() {
+                let tries = 0;
+                const timer = setInterval(function() {
+                    tries++;
+                    const doc = window.parent.document;
+                    const tabs = doc.querySelectorAll('button[data-baseweb="tab"]');
+                    for (const t of tabs) {
+                        if (t.innerText.includes("View Records")) {
+                            t.click();
+                            clearInterval(timer);
+                            return;
+                        }
+                    }
+                    if (tries > 40) clearInterval(timer);
+                }, 150);
+            })();
+            </script>
+            """,
+            height=0,
+        )
+
+# ---- 🛡️ Safety Inspection (external form) ----
+with tab_safety:
+    st.markdown("### 🛡️ Safety Inspection Form")
+    st.caption("Submit your safety inspection details using the official form.")
+
+    if hasattr(st, "link_button"):
+        st.link_button("📝 Open Safety Inspection Form", SAFETY_FORM_URL,
+                       use_container_width=True, type="primary")
+    else:
+        st.markdown(
+            f'<a href="{SAFETY_FORM_URL}" target="_blank" rel="noopener noreferrer">'
+            f'<button style="width:100%;min-height:44px;background-color:#1565c0;color:white;'
+            f'border:none;border-radius:10px;font-weight:600;">📝 Open Safety Inspection Form</button></a>',
+            unsafe_allow_html=True,
+        )
+
+    with st.expander("📄 Or fill the form right here", expanded=False):
+        import streamlit.components.v1 as components
+        components.iframe(SAFETY_FORM_URL, height=800, scrolling=True)
+        st.caption(
+            "If the form does not appear above (some sites block embedding), "
+            "use the **Open Safety Inspection Form** button."
+        )
+
+# ---- 🆕 New Features (Smart Analysis + Ask SARAL live inside this tab) ----
+with tab_new:
+    st.markdown("### 🆕 New Features")
+    st.info("Try the newly added tools below: **Smart Analysis** and **Ask SARAL**.")
+    sub_smart, sub_ask = st.tabs(["💡 Smart Analysis", "🤖 Ask SARAL"])
 
 # ---- Ask SARAL (AI chatbot) ----
 # Kept ABOVE the other tabs on purpose: the other tabs call st.stop() in some
 # situations, and any code placed after them would never run.
-with tabs[4]:
+with sub_ask:
     try:
         from saral_chatbot import render_saral_chatbot, add_status
         _chat_src = st.session_state.df
@@ -1479,11 +1560,11 @@ with tabs[4]:
             render_saral_chatbot({"Deficiencies": _chat_df})
     except ModuleNotFoundError as _e:
         st.error(f"Chatbot module missing: {_e}. Keep saral_chatbot.py in the same folder as this file "
-                 f"and install the 'anthropic' and 'openpyxl' packages.")
+                 f"and install the 'google-genai' and 'openpyxl' packages.")
     except Exception as _e:
         st.error(f"Ask SARAL could not start: {type(_e).__name__}: {_e}")
 
-with tabs[0]:
+with tab_view:
     df = st.session_state.df
     if df is None or df.empty:
         st.warning("No data available. Please check Google Sheets connection or refresh.")
@@ -1696,7 +1777,7 @@ with tabs[0]:
         # ---- AgGrid configuration ----
         grid_display_df = editable_df.drop(columns=["_status_plain"], errors="ignore")
         gb = GridOptionsBuilder.from_dataframe(grid_display_df)
-
+        
         # flex=1 is the default "share" every column gets of the available width;
         # columns below override that share so wide/narrow content is proportioned
         # sensibly, but everything still always fits the screen width.
@@ -1709,7 +1790,7 @@ with tabs[0]:
             flex=1,
             minWidth=90,
         )
-
+        
         col_flex = {
             "Date of Inspection": (1.0, 110),
             "Type of Inspection": (1.2, 140),
@@ -1727,7 +1808,7 @@ with tabs[0]:
         for col_name, (flex_val, min_w) in col_flex.items():
             if col_name in grid_display_df.columns:
                 gb.configure_column(col_name, flex=flex_val, minWidth=min_w)
-
+        
         if "User Feedback/Remark" in grid_display_df.columns:
             gb.configure_column(
                 "User Feedback/Remark",
@@ -1736,7 +1817,7 @@ with tabs[0]:
                 cellEditorParams={"maxLength": 4000},
                 flex=2, minWidth=180,
             )
-
+        
         gb.configure_column("_original_sheet_index", hide=True)
         gb.configure_column("_sheet_row", hide=True)
         gb.configure_grid_options(
@@ -1746,7 +1827,7 @@ with tabs[0]:
             ensureDomOrder=True,
         )
         grid_options = gb.build()
-
+        
         st.markdown("#### 🚈 Inspection Details")
         st.caption("Type your compliance in 'User Feedback/Remark' column. Use column headers to sort. Columns auto-fit the screen width — drag a header edge if you'd still like to fine-tune one.")
         grid_response = AgGrid(
@@ -1876,7 +1957,7 @@ with col2:
 # =========================================================================
 # ANALYTICS TAB
 # =========================================================================
-with tabs[1]:
+with tab_analytics:
     st.markdown("### Total Deficiencies Trend (Bar + Trend Line)")
     df = st.session_state.df.copy()
 
@@ -2076,7 +2157,7 @@ with tabs[1]:
 # =========================================================================
 # INSPECTIONS TAB — WhatsApp report generator
 # =========================================================================
-with tabs[2]:
+with tab_insp:
     st.markdown("### 📨 Safety Inspection Report")
     st.caption(
         "Safety Inspections by inspecting officials:"
@@ -2209,13 +2290,13 @@ with tabs[2]:
                                     key=f"insp_dl_{g_name}_{g_phone}_{g_date}",
                                 )
 
-with tabs[3]:
-
+with sub_smart:
+   
     # ---------------------------------------------------------------------------
     # Import unified dashboard module (same folder or on PYTHONPATH)
     # ---------------------------------------------------------------------------
     import railway_safety_unified as rs
-
+    
     # ---------------------------------------------------------------------------
     # Department catalogue
     # key → (label, detailed_key, general_key)
@@ -2234,7 +2315,7 @@ with tabs[3]:
         "snt": ("S&T / Signal & Telecom", "snt", "snt"),
         "gsu": ("GSU","gsu", "gsu"),
     }
-
+    
     # Expected output filenames from detailed generators (may vary slightly)
     DETAILED_OUT_HINTS = {
         "elect_g": "ELECT_G",
@@ -2252,12 +2333,12 @@ with tabs[3]:
         "operating": "OPERATING",
         "commercial": "COMMERCIAL",
     }
-
-
+    
+    
     # =============================================================================
     # Helpers
     # =============================================================================
-
+    
     def resolve_output_paths() -> Tuple[Path, Path, Path]:
         """Just resolve the base/logo/output folder from the unified module.
         No Excel-file resolution is needed any more — Smart Analysis now reads
@@ -2267,8 +2348,8 @@ with tabs[3]:
         out = Path(rs.OUTPUT_FOLDER)
         out.mkdir(parents=True, exist_ok=True)
         return base, logo, out
-
-
+    
+    
     def normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
         df = df.copy()
         df.columns = df.columns.astype(str).str.strip().str.replace(r"\s+", " ", regex=True)
@@ -2280,8 +2361,8 @@ with tabs[3]:
                 df["Date of Inspection"], errors="coerce", dayfirst=True
             )
         return df
-
-
+    
+    
     @st.cache_data(ttl=30, show_spinner=False)
     def load_smart_analysis_data() -> pd.DataFrame:
         """Pull the live deficiencies Google Sheet (via the same `load_data()`
@@ -2310,8 +2391,8 @@ with tabs[3]:
 
         df["Status"] = df.apply(_row_status, axis=1)
         return df
-
-
+    
+    
     def filter_by_date(
         df: pd.DataFrame,
         start: Optional[date],
@@ -2325,8 +2406,8 @@ with tabs[3]:
         if end is not None:
             out = out[out["Date of Inspection"] <= pd.Timestamp(end) + pd.Timedelta(days=1) - pd.Timedelta(seconds=1)]
         return out
-
-
+    
+    
     def apply_report_period(start: date, end: date) -> None:
         """Update REPORT_MONTHS / YEAR / titles in unified module for this run."""
         months = sorted(set(
@@ -2338,7 +2419,7 @@ with tabs[3]:
             pd.date_range(start=start, end=end, freq="D").year.tolist()
         ))
         year = years[-1] if years else start.year
-
+    
         rs.REPORT_MONTHS = months
         rs.REPORT_YEAR = year
         # Rebuild month labels for this year
@@ -2355,8 +2436,8 @@ with tabs[3]:
         rs.PERIOD_TEXT = (
             f"PERFORMANCE PERIOD: {start.strftime('%d %b %Y')} to {end.strftime('%d %b %Y')}"
         )
-
-
+    
+    
     def write_temp_excel(df: pd.DataFrame) -> Path:
         """Write filtered frame to a temp xlsx used by generators."""
         tmp = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False)
@@ -2364,8 +2445,8 @@ with tabs[3]:
         path = Path(tmp.name)
         df.to_excel(path, index=False)
         return path
-
-
+    
+    
     def head_filter_for_dept(df: pd.DataFrame, dept_key: str) -> pd.DataFrame:
         """Rough head filter for Excel exports (not used to change generator logic)."""
         if "Head" not in df.columns:
@@ -2404,8 +2485,8 @@ with tabs[3]:
             ab = sub["Action By"].fillna("").astype(str).str.upper().str.replace(" ", "", regex=False)
             sub = sub[ab.str.replace("\\", "/", regex=False) == den.replace("\\", "/")]
         return sub
-
-
+    
+    
     def classify_status_series(s: pd.Series) -> pd.Series:
         """The 'Status' column arriving here was already bucketed into
         Resolved / Pending / No Response by load_smart_analysis_data(),
@@ -2413,8 +2494,8 @@ with tabs[3]:
         View Records tab — so this just normalises stray blanks instead
         of re-classifying free text."""
         return s.fillna("Pending").astype(str).str.strip().replace({"": "Pending"})
-
-
+    
+    
     def _original_columns(df: pd.DataFrame) -> List[str]:
         """Prefer original source columns; drop helper columns we may have added."""
         drop = {"STATUS_GROUP", "Month", "Year", "Date", "Location_Clean",
@@ -2424,8 +2505,8 @@ with tabs[3]:
                 "Running Room Keyword"}
         cols = [c for c in df.columns if c not in drop]
         return cols if cols else list(df.columns)
-
-
+    
+    
     def _safe_sheet_name(name: str, used: set) -> str:
         """Excel sheet name max 31 chars, unique."""
         base = str(name).strip() or "Sheet"
@@ -2439,8 +2520,8 @@ with tabs[3]:
             i += 1
         used.add(candidate)
         return candidate
-
-
+    
+    
     def build_subhead_package(df: pd.DataFrame, dept_key: str) -> dict:
         """
         Returns dict:
@@ -2462,7 +2543,7 @@ with tabs[3]:
             empty["summary_xlsx"] = buf.getvalue()
             empty["full_xlsx"] = buf.getvalue()
             return empty
-
+    
         work = work.copy()
         work["Sub Head"] = work["Sub Head"].fillna("").astype(str).str.strip()
         work = work[work["Sub Head"] != ""].copy()
@@ -2472,9 +2553,9 @@ with tabs[3]:
             work["STATUS_GROUP"] = classify_status_series(work["Status"])
         else:
             work["STATUS_GROUP"] = "Pending"
-
+    
         orig_cols = _original_columns(work)
-
+    
         # --- Summary only (no All_Records sheet) ---
         summary = (
             work.groupby("Sub Head")
@@ -2489,20 +2570,20 @@ with tabs[3]:
         )
         if len(summary):
             summary["% Resolved"] = (summary["Resolved"] / summary["Total"] * 100).round(2)
-
+    
         month_sheet = None
         if "Month" in work.columns:
             month_sheet = (
                 work.groupby(["Sub Head", "Month"]).size().unstack(fill_value=0).reset_index()
             )
-
+    
         buf = io.BytesIO()
         with pd.ExcelWriter(buf, engine="openpyxl") as writer:
             summary.to_excel(writer, sheet_name="SubHead_Summary", index=False)
             if month_sheet is not None:
                 month_sheet.to_excel(writer, sheet_name="SubHead_By_Month", index=False)
         summary_bytes = buf.getvalue()
-
+    
         # --- One Excel per Sub Head (original columns only) ---
         per_subhead = []
         for sh in summary["Sub Head"].tolist():
@@ -2511,12 +2592,12 @@ with tabs[3]:
             part.to_excel(b, index=False, sheet_name="Records")
             safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(sh))[:40]
             per_subhead.append({"name": str(sh), "file": f"{safe}_Records.xlsx", "bytes": b.getvalue()})
-
+    
         # --- Full department records (original columns) ---
         full_buf = io.BytesIO()
         work[orig_cols].to_excel(full_buf, index=False, sheet_name="Full_Records")
         full_bytes = full_buf.getvalue()
-
+    
         # Also one workbook with each sub-head as its own sheet + Full at end
         multi = io.BytesIO()
         used = set()
@@ -2532,15 +2613,15 @@ with tabs[3]:
                 part.to_excel(writer, sheet_name=sname, index=False)
             work[orig_cols].to_excel(writer, sheet_name=_safe_sheet_name("FULL_RECORDS", used), index=False)
         multi_bytes = multi.getvalue()
-
+    
         return {
             "summary_xlsx": summary_bytes,
             "per_subhead": per_subhead,
             "full_xlsx": full_bytes,
             "combined_xlsx": multi_bytes,  # summary + one sheet per sub-head + full
         }
-
-
+    
+    
     def build_pending_excel(df: pd.DataFrame, dept_key: str) -> bytes:
         """Pending + No Response records in ORIGINAL Excel column format."""
         work = head_filter_for_dept(df, dept_key)
@@ -2550,17 +2631,17 @@ with tabs[3]:
                 buf, index=False
             )
             return buf.getvalue()
-
+    
         work = work.copy()
         if "Status" in work.columns:
             work["STATUS_GROUP"] = classify_status_series(work["Status"])
         else:
             work["STATUS_GROUP"] = "Pending"
-
+    
         pending = work[work["STATUS_GROUP"].isin(["Pending", "No Response"])].copy()
         orig_cols = _original_columns(pending)
         out = pending[orig_cols] if len(pending) else pd.DataFrame(columns=orig_cols)
-
+    
         buf = io.BytesIO()
         with pd.ExcelWriter(buf, engine="openpyxl") as writer:
             out.to_excel(writer, sheet_name="Pending_Records", index=False)
@@ -2569,8 +2650,8 @@ with tabs[3]:
                 summary = pending.groupby("STATUS_GROUP").size().reset_index(name="Count")
                 summary.to_excel(writer, sheet_name="Summary", index=False)
         return buf.getvalue()
-
-
+    
+    
     def find_latest_image(out_dir: Path, hint: str, after_ts: float) -> Optional[Path]:
         """Find newest PNG in output folder matching hint, created after after_ts."""
         if not out_dir.exists():
@@ -2589,8 +2670,8 @@ with tabs[3]:
         if not candidates:
             return None
         return max(candidates, key=lambda p: p.stat().st_mtime)
-
-
+    
+    
     def general_output_name(dept_key: str) -> str:
         """Expected general PNG name from master_code naming."""
         head_map = {
@@ -2607,13 +2688,13 @@ with tabs[3]:
             "snt": "SIGNAL_AND_TELECOM_Analysis.png",
         }
         return head_map.get(dept_key, f"{dept_key}_Analysis.png")
-
-
+    
+    
     # =============================================================================
     # Streamlit page
     # =============================================================================
 
-
+    
     st.markdown(
         """
         <style>
@@ -2627,25 +2708,25 @@ with tabs[3]:
         """,
         unsafe_allow_html=True,
     )
-
+    
     st.markdown(
         '<div class="main-title">🚆 Safety Deficiencies Dashboard</div>'
         '<div class="sub-title">Indian Railways · Solapur Division · Central Railway</div>',
         unsafe_allow_html=True,
     )
-
+    
     base, logo_path, out_dir = resolve_output_paths()
-
+    
     # ---- Sidebar / controls ----
     with st.sidebar:
         st.header("⚙️ Settings")
-
+    
         st.subheader("Data source")
         st.success("🔗 Connected live to the Google Sheet — no upload needed.")
         if st.button("🔄 Refresh data from Google Sheet", key="smart_refresh_btn", use_container_width=True):
             load_smart_analysis_data.clear()
             st.rerun()
-
+    
         st.subheader("1. Department")
         dept_options = {k: v[0] for k, v in DEPARTMENTS.items()}
         selected_keys = st.multiselect(
@@ -2654,7 +2735,7 @@ with tabs[3]:
             format_func=lambda k: dept_options[k],
             default=["operating"],
         )
-
+    
         st.subheader("2. Date range")
         col_a, col_b = st.columns(2)
         with col_a:
@@ -2664,7 +2745,7 @@ with tabs[3]:
         if start_date > end_date:
             st.error("From date must be on or before To date.")
             st.stop()
-
+    
         st.subheader("3. Analysis type")
         mode = st.radio(
             "Generate",
@@ -2672,33 +2753,33 @@ with tabs[3]:
             index=0,
             help="Detailed = combinations.py style · General = master_code.py (PIL) style",
         )
-
+    
         run_btn = st.button("▶ Generate dashboards", type="primary", use_container_width=True)
-
+    
     # ---- Load live data straight from the Google Sheet ----
     try:
         raw_df = load_smart_analysis_data()
     except Exception as e:
         st.error(f"Failed to load data from Google Sheets: {e}")
         st.stop()
-
+    
     filtered_df = filter_by_date(raw_df, start_date, end_date)
-
+    
     with st.expander("📊 Data preview (after date filter)", expanded=False):
         st.write(
             f"Total rows in sheet: **{len(raw_df)}** · "
             f"After date filter ({start_date} → {end_date}): **{len(filtered_df)}**"
         )
         st.dataframe(filtered_df.head(30), use_container_width=True)
-
+    
     if not selected_keys:
         st.info("Select at least one department in the sidebar.")
         st.stop()
-
+    
     if not run_btn and "results" not in st.session_state:
         st.info("Choose options on the left, then click **Generate dashboards**.")
         st.stop()
-
+    
     # ---- Generate ----
     if run_btn:
         results: List[dict] = []
@@ -2711,7 +2792,7 @@ with tabs[3]:
         out_dir.mkdir(parents=True, exist_ok=True)
         # Clear general cache so it reloads filtered file
         rs._cached_df = None
-
+    
         progress = st.progress(0.0, text="Starting…")
         n = len(selected_keys)
         for i, key in enumerate(selected_keys):
@@ -2728,12 +2809,12 @@ with tabs[3]:
                 "pending_xlsx": None,
             }
             t0 = datetime.now().timestamp()
-
+    
             # Force both families to use the same filtered / uploaded Excel
             excel_arg = str(temp_excel)
             rs.EXCEL_FILE = temp_excel
             rs._cached_df = None
-
+    
             # Detailed — call with excel= explicitly (defaults are bound at import time)
             if mode in ("Both", "Detailed only") and detailed_key:
                 try:
@@ -2775,7 +2856,7 @@ with tabs[3]:
                     found = find_latest_image(out_dir, hint, t0)
                     if found:
                         item["detailed_path"] = str(found)
-
+    
             # General (PIL) — already passed excel=
             if mode in ("Both", "General only") and general_key:
                 try:
@@ -2786,7 +2867,7 @@ with tabs[3]:
                     expected = out_dir / general_output_name(key)
                     if expected.exists():
                         item["general_path"] = str(expected)
-
+    
             # Excel downloads + on-page tables (from filtered data)
             item["subhead_pkg"] = None
             item["pending_xlsx"] = None
@@ -2841,9 +2922,9 @@ with tabs[3]:
                     item["pending_df"] = work.head(0)
             except Exception as exc:
                 item["general_error"] = (item["general_error"] or "") + f" | Pending Excel: {exc}"
-
+    
             results.append(item)
-
+    
         progress.progress(1.0, text="Done")
         st.session_state["results"] = results
         st.session_state["period"] = (str(start_date), str(end_date))
@@ -2851,24 +2932,24 @@ with tabs[3]:
             os.unlink(temp_excel)
         except OSError:
             pass
-
+    
     # ---- Display results ----
     results = st.session_state.get("results", [])
     period = st.session_state.get("period", ("", ""))
-
+    
     if not results:
         st.warning("No results yet.")
         st.stop()
-
+    
     st.success(
         f"Generated for period **{period[0]} → {period[1]}** · "
         f"{len(results)} department(s)"
     )
-
+    
     for item in results:
         st.markdown("---")
         st.subheader(f"📁 {item['label']}")
-
+    
         # ----- DETAILED -----
         if mode in ("Both", "Detailed only") or item.get("detailed_path") or item.get("subhead_pkg"):
             st.markdown("### 🔎 Detailed Analysis")
@@ -2887,7 +2968,7 @@ with tabs[3]:
                     )
             elif mode in ("Both", "Detailed only"):
                 st.warning("Detailed image not available.")
-
+    
             pkg = item.get("subhead_pkg") or {}
             # --- Show tables on page + download options ---
             if item.get("summary_df") is not None and len(item["summary_df"]):
@@ -2901,7 +2982,7 @@ with tabs[3]:
                         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         key=f"dl_sum_{item['key']}",
                     )
-
+    
             per_dfs = item.get("per_subhead_dfs") or []
             per_bytes = (pkg.get("per_subhead") or []) if pkg else []
             if per_dfs:
@@ -2926,7 +3007,7 @@ with tabs[3]:
                             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                             key=f"dl_sh_{item['key']}_{i}",
                         )
-
+    
             if item.get("full_df") is not None and len(item["full_df"]):
                 st.markdown("#### Full recorded data (this department)")
                 st.dataframe(item["full_df"], use_container_width=True, hide_index=True)
@@ -2946,7 +3027,7 @@ with tabs[3]:
                         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         key=f"dl_comb_{item['key']}",
                     )
-
+    
         # ----- GENERAL -----
         if mode in ("Both", "General only") or item.get("general_path") or item.get("pending_xlsx"):
             st.markdown("### 📋 General Analysis")
@@ -2965,7 +3046,7 @@ with tabs[3]:
                     )
             elif mode in ("Both", "General only"):
                 st.warning("General image not available.")
-
+    
             if item.get("pending_df") is not None:
                 st.markdown("#### Pending / No Response records")
                 if len(item["pending_df"]):
@@ -2988,6 +3069,6 @@ with tabs[3]:
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     key=f"dl_pend_{item['key']}",
                 )
-
+    
     st.markdown("---")
     st.caption("Source: SARAL · Solapur Division, Central Railway · Generated via Streamlit UI")
