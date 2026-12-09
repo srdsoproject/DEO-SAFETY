@@ -1498,8 +1498,7 @@ with tabs[4]:
         )
     except Exception as _e:
         st.error(f"Ask SARAL could not start: {type(_e).__name__}: {_e}")
-        except Exception as _e:
-            st.error(f"Ask SARAL could not start: {type(_e).__name__}: {_e}")
+
 
 with tabs[0]:
     df = st.session_state.df
