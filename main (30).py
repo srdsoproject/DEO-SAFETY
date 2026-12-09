@@ -2177,9 +2177,6 @@ with tabs[2]:
                                 for _, row in sec_rows.iterrows()
                                 if str(row["Deficiency"]).strip()
                             ]
-    (str(row["Deficiency"]).strip(), str(row["ActionBy"]).strip(), str(row["Remarks"]).strip())
-    for _, row in sec_rows.iterrows()
-    if str(row["Deficiency"]).strip()
 
                             if deficiencies:
                                 sections.append((sec_type, sec_location, deficiencies))
