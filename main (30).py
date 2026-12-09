@@ -1496,10 +1496,10 @@ with tabs[4]:
             f"Chatbot module missing: {_e}. Keep saral_chatbot.py in the same folder as this file "
             f"and install the 'google-genai' and 'openpyxl' packages."
         )
-except Exception as _e:
-    st.error(f"Ask SARAL could not start: {type(_e).__name__}: {_e}")
     except Exception as _e:
         st.error(f"Ask SARAL could not start: {type(_e).__name__}: {_e}")
+        except Exception as _e:
+            st.error(f"Ask SARAL could not start: {type(_e).__name__}: {_e}")
 
 with tabs[0]:
     df = st.session_state.df
