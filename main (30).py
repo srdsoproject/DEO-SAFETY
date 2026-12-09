@@ -624,8 +624,7 @@ def load_inspections_data():
             return pd.DataFrame(columns=cols + ["Head", "Date_parsed"])
 
         max_idx = max(INSPECTIONS_COL_MAP.values())
-        records = []
-        for row in values[1:]:  # skip header row
+        records = []  # skip header row
         for row in values[1:]:
             if len(row) <= max_idx:
                 row = row + [""] * (max_idx + 1 - len(row))
