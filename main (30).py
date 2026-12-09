@@ -680,7 +680,7 @@ def build_whatsapp_message(name, phone, designation_hq, insp_date_str, sections,
     """Build a WhatsApp-formatted Safety Inspection Report matching the S.A.R.A.L template.
 
     sections: list of (type_of_inspection, location, deficiencies) tuples, where
-              deficiencies is a list of (deficiency_text, action_by) tuples.
+              deficiencies is a list of (deficiency_text, action_by, remarks) tuples.
     """
     lines = [
         "*Sir, FEEDBACK OF YOUR SAFETY INSPECTION REPORT*",
@@ -694,12 +694,11 @@ def build_whatsapp_message(name, phone, designation_hq, insp_date_str, sections,
         lines.append(f"*{i}. {str(sec_type).strip().upper()}*")
         lines.append(str(sec_location).strip())
         lines.append("*Deficiencies:*")
-        for j, (defect_text, action_by) in enumerate(deficiencies, start=1):
-            for j, (defect_text, action_by, remarks) in enumerate(deficiencies, start=1):
-                lines.append(f"{j}. {defect_text}")
-                lines.append(f"   Action By: {action_by if str(action_by).strip() else 'Not Assigned'}")
-                if remarks:
-                    lines.append(f"*{remarks}*")
+        for j, (defect_text, action_by, remarks) in enumerate(deficiencies, start=1):
+            lines.append(f"{j}. {defect_text}")
+            lines.append(f"   Action By: {action_by if str(action_by).strip() else 'Not Assigned'}")
+            if remarks:
+                lines.append(f"*{remarks}*")
 
     lines.append("Photos: 0")
     lines.append(f"*Division:* Solapur • {phone or 'N/A'}")
