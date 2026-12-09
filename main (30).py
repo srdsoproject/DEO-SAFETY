@@ -1464,11 +1464,11 @@ def load_data():
     
         return df
 
-except Exception as e:
-    st.error(f"❌ Error loading Google Sheet: {str(e)}")
-    st.warning("Returning empty DataFrame to prevent crashes.")
-
-    return pd.DataFrame(columns=REQUIRED_COLS)
+    except Exception as e:
+        st.error(f"❌ Error loading Google Sheet: {str(e)}")
+        st.warning("Returning empty DataFrame to prevent crashes.")
+    
+        return pd.DataFrame(columns=REQUIRED_COLS)
 
 
 if st.session_state.df is None:
