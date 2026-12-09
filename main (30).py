@@ -55,7 +55,7 @@ import requests
 import railway_safety_unified as rs
 
 st.set_page_config(
-    page_title="DEO CHA S.A.R.A.L Inspection App",
+    page_title="S.A.R.A.L Inspection App",
     layout="wide",
     initial_sidebar_state="auto",  # collapsed on mobile by default in many clients
     menu_items={
@@ -1461,615 +1461,378 @@ def load_data():
 if st.session_state.df is None:
     st.session_state.df = load_data()
 
-
-tabs = st.tabs(["📝 View Records", "📊 Analytics", "📨 Inspections", " 💡Smart Analysis", "📧 HQ Report"])
-
-import gspread  # already imported in your app, keep once at the top of the file
-
-EDITABLE_COLS = [
-    "Date of Inspection", "Type of Inspection", "Head", "Sub Head", "Location",
-    "Deficiencies Noted", "Inspection By", "Action By", "Feedback",
-    "User Feedback/Remark", TIMESTAMP_COL_NAME,
-]  # "Status" is calculated from Feedback, so it stays read-only
-
-
-def update_cells_in_sheet(cell_changes):
-    """
-    cell_changes: list of dicts -> {"row": <sheet row number>, "col": <column name>, "value": <str>}
-    """
-    if not cell_changes:
-        return
-    # >>> Use the SAME worksheet object that update_feedback_column() uses <<<
-    ws = sheet           # <-- replace with however your app opens the sheet
-    headers = ws.row_values(1)
-    col_idx = {h.strip(): i + 1 for i, h in enumerate(headers)}
-
-    cells = []
-    for ch in cell_changes:
-        if ch["col"] in col_idx:
-            cells.append(gspread.Cell(int(ch["row"]), col_idx[ch["col"]], ch["value"]))
-    if cells:
-        ws.update_cells(cells, value_input_option="USER_ENTERED")
-
-
-def _norm_for_compare(df_, col):
-    """Normalise a column to comparable plain strings (dates -> YYYY-MM-DD)."""
-    if col == "Date of Inspection":
-        return pd.to_datetime(df_[col], errors="coerce").dt.strftime("%Y-%m-%d").fillna("")
-    return df_[col].fillna("").astype(str).str.strip()
-
-
 # =========================================================================
-# 2) THE TAB
+# MAIN TABS
 # =========================================================================
-# =========================================================================
-# TAB 5 – HQ SAFETY ABNORMALITY REPORT  (single self-contained block)
-# Only 2 things needed outside this block:
-#   1) tabs = st.tabs([..., "📧 HQ Report"])      -> this block is tabs[4]
-#   2) requirements.txt  ->  python-docx
-# Template: upload the Word file to the GitHub repo (same folder as this app file).
-# =========================================================================
+tabs = st.tabs(["📝 View Records", "📊 Analytics", "📨 Inspections", " 💡Smart Analysis", "🤖 Ask SARAL"])
+
+# ---- Ask SARAL (AI chatbot) ----
+# Kept ABOVE the other tabs on purpose: the other tabs call st.stop() in some
+# situations, and any code placed after them would never run.
 with tabs[4]:
-    import copy, io, smtplib
-    from datetime import date as _date
-    from pathlib import Path
-    from email import encoders
-    from email.mime.base import MIMEBase
-    from email.mime.multipart import MIMEMultipart
-    from email.mime.text import MIMEText
-    from docx import Document
+    try:
+        from saral_chatbot import render_saral_chatbot, add_status
+        _chat_src = st.session_state.df
+        if _chat_src is None or _chat_src.empty:
+            st.info("No data available yet for the chatbot.")
+        else:
+            _chat_df = add_status(_chat_src, classify_feedback)
+            render_saral_chatbot({"Deficiencies": _chat_df})
+    except ModuleNotFoundError as _e:
+        st.error(f"Chatbot module missing: {_e}. Keep saral_chatbot.py in the same folder as this file "
+                 f"and install the 'anthropic' and 'openpyxl' packages.")
+                 f"and install the 'google-genai' and 'openpyxl' packages.")
+    except Exception as _e:
+        st.error(f"Ask SARAL could not start: {type(_e).__name__}: {_e}")
 
-    W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-    HQ_COLUMN_MAP = {            # template heading -> database sheet column
-        "Date": "Date of Inspection",
-        "Location": "Location",
-        "Deficiencies Noted": "Deficiencies Noted",
-        "Inspection By": "Inspection By",
-        "Action By": "Action By",
-    }
+with tabs[0]:
+    df = st.session_state.df
+    if df is None or df.empty:
+        st.warning("No data available. Please check Google Sheets connection or refresh.")
+        st.stop()
 
-    def hq_find_template():
-        """Finds the Word template in the repo (app folder, ./templates, or working dir)."""
-        try:
-            base = Path(__file__).resolve().parent
-        except NameError:
-            base = Path.cwd()
-        for folder in (base, base / "templates", Path.cwd(), Path.cwd() / "templates"):
-            if folder.is_dir():
-                for f in sorted(folder.glob("*.docx")):
-                    if "hq" in f.name.lower() and "abnormality" in f.name.lower() and not f.name.startswith("~$"):
-                        return f
-        return None
+    for col in ["Type of Inspection", "Location", "Head", "Sub Head", "Deficiencies Noted",
+                "Inspection By", "Action By", "Feedback", "User Feedback/Remark"]:
+        if col not in df.columns:
+            df[col] = ""
 
-    def hq_rows_for_date(data, d):
-        if data is None or data.empty:
-            return pd.DataFrame(columns=list(HQ_COLUMN_MAP.values()))
-        dd = pd.to_datetime(data["Date of Inspection"], errors="coerce").dt.date
-        out = data[dd == d].copy()
-        for c in HQ_COLUMN_MAP.values():
-            if c not in out.columns:
-                out[c] = ""
-        return out
+    df["Date of Inspection"] = pd.to_datetime(df["Date of Inspection"], errors="coerce")
+    df["_original_sheet_index"] = df.index
+    df["Status"] = df.apply(lambda r: classify_feedback(r["Feedback"], r.get("User Feedback/Remark", "")), axis=1)
 
-    def hq_set_cell(cell, text):
-        para = cell.paragraphs[0]
-        runs = para.runs
-        for r in runs[1:]:
-            r._r.getparent().remove(r._r)
-        run = runs[0]
-        if run._r.rPr is not None:                       # remove bold copied from header
-            for t in ("b", "bCs"):
-                for el in run._r.rPr.findall(W_NS + t):
-                    run._r.rPr.remove(el)
-        lines = str(text).replace("\r", "").split("\n")
-        run.text = lines[0]
-        for ln in lines[1:]:
-            run.add_break()
-            run.add_text(ln)
+    start_date = df["Date of Inspection"].min() if not df["Date of Inspection"].isna().all() else pd.Timestamp.today()
+    end_date = df["Date of Inspection"].max() if not df["Date of Inspection"].isna().all() else pd.Timestamp.today()
 
-    def hq_build_docx(rows, d, template):
-        doc = Document(str(template))
-        for p in doc.paragraphs:                          # title date
-            for r in p.runs:
-                if "YYYY-MM-DD" in r.text:
-                    r.text = r.text.replace("YYYY-MM-DD", d.isoformat())
-        table = doc.tables[0]
-        header_tr = table.rows[0]._tr
-        headings = [c.text.strip() for c in table.rows[0].cells]
-        for _, rec in rows.iterrows():                    # one row per deficiency, no serial no.
-            header_tr.getparent().append(copy.deepcopy(header_tr))
-            for cell, head in zip(table.rows[-1].cells, headings):
-                src = HQ_COLUMN_MAP.get(head)
-                val = rec.get(src, "") if src else ""
-                if src == "Date of Inspection":
-                    val = "" if pd.isna(val) else pd.Timestamp(val).strftime("%d-%m-%Y")
-                elif pd.isna(val):
-                    val = ""
-                hq_set_cell(cell, str(val).strip())
-        buf = io.BytesIO()
-        doc.save(buf)
-        return buf.getvalue()
-
-    def hq_send_mail(sender, password, recipient, subject, body, file_bytes, filename):
-        recipients = [r.strip() for r in str(recipient).replace(";", ",").split(",") if r.strip()]
-        if not recipients:
-            return False, "No recipient configured."
-        msg = MIMEMultipart()
-        msg["From"], msg["To"], msg["Subject"] = sender, ", ".join(recipients), subject
-        msg.attach(MIMEText(body, "plain"))
-        part = MIMEBase("application", "vnd.openxmlformats-officedocument.wordprocessingml.document")
-        part.set_payload(file_bytes)
-        encoders.encode_base64(part)
-        part.add_header("Content-Disposition", f'attachment; filename="{filename}"')
-        msg.attach(part)
-        server = None
-        try:
-            server = smtplib.SMTP("smtp.gmail.com", 587, timeout=30)
-            server.starttls()
-            server.login(sender, password)
-            server.send_message(msg)
-            return True, "Email sent successfully."
-        except smtplib.SMTPAuthenticationError:
-            return False, "Authentication failed – check sender e-mail / Gmail App Password in secrets."
-        except Exception as e:
-            return False, f"Failed to send email: {e}"
-        finally:
-            if server is not None:
-                try:
-                    server.quit()
-                except Exception:
-                    pass
-
-    # ----------------------------- UI -----------------------------
-    st.markdown("### 📧 HQ Safety Abnormality Report")
-    st.caption("Pick a date → Generate (pulls the latest data from the database sheet) → Send to HQ.")
-
+    # Primary filters – these will stack on mobile via CSS
     c1, c2 = st.columns(2)
-    report_date = c1.date_input("Report date (Date of Inspection)", value=_date.today(), key="hq_report_date")
-    gen_clicked = c2.button("📄 Generate Report", use_container_width=True, key="hq_generate")
+    c1.multiselect("Type of Inspection", VALID_INSPECTIONS, key="view_type_filter")
+    c2.multiselect("Location", ALL_LOCATIONS, key="view_location_filter")
 
-    if gen_clicked:
-        template = hq_find_template()
-        if template is None:
-            st.error("❌ Word template not found. Upload the HQ Safety abnormality report .docx to the GitHub repo.")
-        else:
-            with st.spinner("Syncing with Google Sheet and building report..."):
-                st.session_state.df = load_data()
-                rows = hq_rows_for_date(st.session_state.df, report_date)
-                if rows.empty:
-                    st.session_state.pop("hq_report", None)
-                    st.warning(f"No inspection records found for {report_date.strftime('%d-%m-%Y')}.")
-                else:
-                    st.session_state["hq_report"] = {
-                        "date": report_date,
-                        "rows": rows,
-                        "bytes": hq_build_docx(rows, report_date, template),
-                        "name": f"HQ Safety abnormality report on {report_date.isoformat()}.docx",
-                    }
+    c3, c4 = st.columns(2)
+    c3.multiselect("Head", HEAD_LIST[1:], key="view_head_filter")
+    sub_opts = sorted({s for h in st.session_state.view_head_filter for s in SUBHEAD_LIST.get(h, [])})
+    c4.multiselect("Sub Head", sub_opts, key="view_sub_filter")
 
-    rep = st.session_state.get("hq_report")
-    if rep and rep["date"] == report_date:
-        preview = rep["rows"][list(HQ_COLUMN_MAP.values())].copy()
-        preview["Date of Inspection"] = pd.to_datetime(preview["Date of Inspection"]).dt.strftime("%d-%m-%Y")
-        st.success(f"✅ Report ready: **{rep['name']}** ({len(preview)} record(s))")
-        st.dataframe(preview, use_container_width=True, hide_index=True)
+    selected_status = st.selectbox("🔘 Status", ["All", "Pending", "Resolved"], key="view_status_filter")
 
-        d1, d2 = st.columns(2)
-        d1.download_button(
-            "⬇️ Download Word file", data=rep["bytes"], file_name=rep["name"],
-            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            use_container_width=True, key="hq_download",
+    filtered = df[(df["Date of Inspection"] >= start_date) & (df["Date of Inspection"] <= end_date)]
+
+    if st.session_state.view_type_filter:
+        filtered = filtered[filtered["Type of Inspection"].isin(st.session_state.view_type_filter)]
+
+    if st.session_state.view_location_filter:
+        filtered = filtered[filtered["Location"].isin(expand_locations(st.session_state.view_location_filter))]
+
+    if st.session_state.view_head_filter:
+        filtered = filtered[filtered["Head"].isin(st.session_state.view_head_filter)]
+
+    if st.session_state.view_sub_filter:
+        filtered = filtered[filtered["Sub Head"].isin(st.session_state.view_sub_filter)]
+
+    if selected_status != "All":
+        filtered = filtered[filtered["Status"] == selected_status]
+
+    filtered = apply_common_filters(filtered, prefix="view_")
+    filtered = filtered.apply(lambda x: x.str.replace("\n", " ") if x.dtype == "object" else x)
+    filtered = filtered.sort_values("Date of Inspection")
+
+    # Use the user-selected date range from filters (not full dataset min/max)
+    sel_from = st.session_state.get("view_from_date")
+    sel_to = st.session_state.get("view_to_date")
+    if sel_from and sel_to:
+        if sel_from > sel_to:
+            sel_from, sel_to = sel_to, sel_from
+        dr = f"{sel_from.strftime('%d-%m-%Y')} to {sel_to.strftime('%d-%m-%Y')}"
+    elif not filtered.empty and not filtered["Date of Inspection"].isna().all():
+        # Fallback: actual span of rows currently shown
+        dr = (
+            f"{filtered['Date of Inspection'].min().strftime('%d-%m-%Y')} to "
+            f"{filtered['Date of Inspection'].max().strftime('%d-%m-%Y')}"
         )
-        confirm = st.checkbox("I have checked the report and want to send it to HQ", key="hq_confirm")
-        if d2.button("📨 Send to HQ", use_container_width=True, disabled=not confirm, key="hq_send"):
-            if st.session_state.get("hq_sending"):
-                st.warning("⏳ Already sending, please wait...")
-            else:
-                st.session_state.hq_sending = True
-                try:
-                    with st.spinner("Sending email..."):
-                        cfg = st.secrets["email"]
-                        ok, msg = hq_send_mail(
-                            cfg["sender"], cfg["password"], cfg["recipient"],
-                            f"SUR DIVN Safety Abnormality Report on dated {report_date.isoformat()}",
-                            "", rep["bytes"], rep["name"],
-                        )
-                    (st.success if ok else st.error)(("✅ " if ok else "❌ ") + msg)
-                except KeyError:
-                    st.error("❌ Missing [email] sender / password / recipient in Streamlit secrets.")
-                finally:
-                    st.session_state.hq_sending = False
+    else:
+        dr = "N/A"
 
-    with tabs[0]:
-        df = st.session_state.df
-        if df is None or df.empty:
-            st.warning("No data available. Please check Google Sheets connection or refresh.")
-            st.stop()
-    
-        for col in ["Type of Inspection", "Location", "Head", "Sub Head", "Deficiencies Noted",
-                    "Inspection By", "Action By", "Feedback", "User Feedback/Remark"]:
-            if col not in df.columns:
-                df[col] = ""
-    
-        df["Date of Inspection"] = pd.to_datetime(df["Date of Inspection"], errors="coerce")
-        df["_original_sheet_index"] = df.index
-        df["Status"] = df.apply(lambda r: classify_feedback(r["Feedback"], r.get("User Feedback/Remark", "")), axis=1)
-    
-        start_date = df["Date of Inspection"].min() if not df["Date of Inspection"].isna().all() else pd.Timestamp.today()
-        end_date = df["Date of Inspection"].max() if not df["Date of Inspection"].isna().all() else pd.Timestamp.today()
-    
-        # Primary filters – these will stack on mobile via CSS
-        c1, c2 = st.columns(2)
-        c1.multiselect("Type of Inspection", VALID_INSPECTIONS, key="view_type_filter")
-        c2.multiselect("Location", ALL_LOCATIONS, key="view_location_filter")
-    
-        c3, c4 = st.columns(2)
-        c3.multiselect("Head", HEAD_LIST[1:], key="view_head_filter")
-        sub_opts = sorted({s for h in st.session_state.view_head_filter for s in SUBHEAD_LIST.get(h, [])})
-        c4.multiselect("Sub Head", sub_opts, key="view_sub_filter")
-    
-        selected_status = st.selectbox("🔘 Status", ["All", "Pending", "Resolved"], key="view_status_filter")
-    
-        filtered = df[(df["Date of Inspection"] >= start_date) & (df["Date of Inspection"] <= end_date)]
-    
-        if st.session_state.view_type_filter:
-            filtered = filtered[filtered["Type of Inspection"].isin(st.session_state.view_type_filter)]
-    
-        if st.session_state.view_location_filter:
-            filtered = filtered[filtered["Location"].isin(expand_locations(st.session_state.view_location_filter))]
-    
-        if st.session_state.view_head_filter:
-            filtered = filtered[filtered["Head"].isin(st.session_state.view_head_filter)]
-    
+    # Metrics – 2×2 on mobile, 4 across on desktop
+    col_a, col_b, col_c, col_d = st.columns(4)
+    pending_count = (filtered["Status"] == "Pending").sum()
+    no_response_count = filtered["Feedback"].isna().sum() + (filtered["Feedback"].astype(str).str.strip() == "").sum()
+    resolved_count = (filtered["Status"] == "Resolved").sum()
+    col_a.metric("🟨 Pending", pending_count)
+    col_b.metric("⚠️ No Response", no_response_count)
+    col_c.metric("🟩 Resolved", resolved_count)
+    col_d.metric("📊 Total Records", len(filtered))
+
+    # ---- Department-wise (Head) breakdown when Location is selected ----
+    if st.session_state.view_location_filter and not filtered.empty:
+        st.markdown("### 📊 Department-wise Distribution")
+        locations = ", ".join(st.session_state.view_location_filter)
+        type_display = ", ".join(st.session_state.view_type_filter) if st.session_state.view_type_filter else "All Types"
+        render_pie_breakdown(
+            filtered, "Head", "Department-wise Breakdown",
+            [f"Date Range: {dr}", f"Locations: {locations}", f"Type: {type_display}"]
+        )
+
+    # ---- Sub Head breakdown when Head is selected ----
+    if st.session_state.view_head_filter and not filtered.empty:
+        st.markdown("### Sub Head Distribution")
+        heads = ", ".join(st.session_state.view_head_filter)
+        type_display = ", ".join(st.session_state.view_type_filter) if st.session_state.view_type_filter else "All Types"
+        location_display = ", ".join(st.session_state.view_location_filter) if st.session_state.view_location_filter else "All Locations"
+        caption = [f"Date Range: {dr}", f"Department: {heads}", f"Type: {type_display}", f"Location: {location_display}"]
         if st.session_state.view_sub_filter:
-            filtered = filtered[filtered["Sub Head"].isin(st.session_state.view_sub_filter)]
-    
-        if selected_status != "All":
-            filtered = filtered[filtered["Status"] == selected_status]
-    
-        filtered = apply_common_filters(filtered, prefix="view_")
-        filtered = filtered.apply(lambda x: x.str.replace("\n", " ") if x.dtype == "object" else x)
-        filtered = filtered.sort_values("Date of Inspection")
-    
-        # Use the user-selected date range from filters (not full dataset min/max)
-        sel_from = st.session_state.get("view_from_date")
-        sel_to = st.session_state.get("view_to_date")
-        if sel_from and sel_to:
-            if sel_from > sel_to:
-                sel_from, sel_to = sel_to, sel_from
-            dr = f"{sel_from.strftime('%d-%m-%Y')} to {sel_to.strftime('%d-%m-%Y')}"
-        elif not filtered.empty and not filtered["Date of Inspection"].isna().all():
-            dr = (
-                f"{filtered['Date of Inspection'].min().strftime('%d-%m-%Y')} to "
-                f"{filtered['Date of Inspection'].max().strftime('%d-%m-%Y')}"
+            caption.append(f"Sub Head Filter: {', '.join(st.session_state.view_sub_filter)}")
+        render_pie_breakdown(filtered, "Sub Head", "Sub Head Breakdown", caption)
+
+    # ---- Export filtered (read-only) records ----
+    export_df = filtered[[
+        "Date of Inspection", "Type of Inspection", "Location", "Head", "Sub Head",
+        "Deficiencies Noted", "Inspection By", "Action By", "Feedback", "User Feedback/Remark",
+        "Status", TIMESTAMP_COL_NAME
+    ]].copy()
+    export_df["Date of Inspection"] = pd.to_datetime(export_df["Date of Inspection"]).dt.date
+    st.download_button(
+        "📥 Export Filtered Records to Excel",
+        data=build_excel_export(export_df, "Filtered Records"),
+        file_name="filtered_records.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        use_container_width=True,
+    )
+
+    # ---------- EDITOR ----------
+    if not filtered.empty:
+        display_cols = [
+            "Date of Inspection", "Type of Inspection", "Head", "Sub Head", "Location",
+            "Deficiencies Noted", "Inspection By", "Action By", "Feedback",
+            "User Feedback/Remark", TIMESTAMP_COL_NAME
+        ]
+        valid_cols = [col for col in display_cols if col in filtered.columns]
+        if not valid_cols:
+            st.error("⚠️ No valid columns found in the DataFrame.")
+            st.stop()
+        if "Deficiencies Noted" not in valid_cols:
+            st.error("⚠️ 'Deficiencies Noted' column is required for search functionality.")
+            st.stop()
+
+        editable_filtered = filtered.copy()
+        if "_original_sheet_index" not in editable_filtered.columns:
+            editable_filtered["_original_sheet_index"] = editable_filtered.index
+        if "_sheet_row" not in editable_filtered.columns:
+            editable_filtered["_sheet_row"] = editable_filtered.index + 2
+
+        editable_df = editable_filtered[valid_cols + ["_original_sheet_index", "_sheet_row"]].copy()
+
+        if "Date of Inspection" in editable_df.columns:
+            editable_df["Date of Inspection"] = pd.to_datetime(
+                editable_df["Date of Inspection"], errors="coerce"
+            ).dt.date
+
+        if "Feedback" in editable_df.columns and "User Feedback/Remark" in editable_df.columns:
+            editable_df.insert(
+                editable_df.columns.get_loc("User Feedback/Remark") + 1,
+                "Status",
+                [get_status(r["Feedback"], r["User Feedback/Remark"]) for _, r in editable_df.iterrows()]
             )
-        else:
-            dr = "N/A"
-    
-        # Metrics – 2×2 on mobile, 4 across on desktop
-        col_a, col_b, col_c, col_d = st.columns(4)
-        pending_count = (filtered["Status"] == "Pending").sum()
-        no_response_count = filtered["Feedback"].isna().sum() + (filtered["Feedback"].astype(str).str.strip() == "").sum()
-        resolved_count = (filtered["Status"] == "Resolved").sum()
-        col_a.metric("🟨 Pending", pending_count)
-        col_b.metric("⚠️ No Response", no_response_count)
-        col_c.metric("🟩 Resolved", resolved_count)
-        col_d.metric("📊 Total Records", len(filtered))
-    
-        # ---- Department-wise (Head) breakdown when Location is selected ----
-        if st.session_state.view_location_filter and not filtered.empty:
-            st.markdown("### 📊 Department-wise Distribution")
-            locations = ", ".join(st.session_state.view_location_filter)
-            type_display = ", ".join(st.session_state.view_type_filter) if st.session_state.view_type_filter else "All Types"
-            render_pie_breakdown(
-                filtered, "Head", "Department-wise Breakdown",
-                [f"Date Range: {dr}", f"Locations: {locations}", f"Type: {type_display}"]
+            # Keep a plain-text copy for exports (emoji version is display-only in the grid)
+            editable_df["_status_plain"] = editable_df["Status"]
+            editable_df["Status"] = editable_df["Status"].apply(color_text_status)
+
+        # ---- Global Search ----
+        st.markdown("#### 🔍 Search and Filter")
+        search_text = st.text_input("Search All Columns (case-insensitive)", "").strip().lower()
+        if search_text:
+            mask = editable_df[valid_cols].astype(str).apply(
+                lambda col: col.str.contains(search_text, case=False, na=False)
+            ).any(axis=1)
+            editable_df = editable_df[mask].copy()
+            st.info(f"Found {len(editable_df)} matching rows after search.")
+
+        # ---- Column filtering ----
+        max_cols = st.slider(
+            "Max columns to filter on",
+            1, len(valid_cols), min(10, len(valid_cols)),
+            key="max_cols_filter"
+        )
+        candidate_columns = valid_cols[:max_cols]
+        selected_columns = st.multiselect(
+            "Select columns to filter",
+            options=candidate_columns,
+            key="column_select_filter"
+        )
+
+        if selected_columns:
+            df_filtered = editable_df.copy()
+            for column in selected_columns:
+                col_dtype = editable_df[column].dtype
+                if isinstance(col_dtype, pd.CategoricalDtype) or col_dtype == "object":
+                    unique_vals = sorted(editable_df[column].dropna().unique())
+                    selected_vals = st.multiselect(f"Filter {column}", unique_vals, key=f"filter_{column}")
+                    if selected_vals:
+                        df_filtered = df_filtered[df_filtered[column].isin(selected_vals)]
+                elif is_numeric_dtype(editable_df[column]):
+                    _min = float(editable_df[column].min())
+                    _max = float(editable_df[column].max())
+                    step = (_max - _min) / 100 if _max != _min else 1
+                    selected_range = st.slider(f"Filter {column}", _min, _max, (_min, _max), step=step, key=f"range_{column}")
+                    df_filtered = df_filtered[df_filtered[column].between(selected_range[0], selected_range[1])]
+                elif is_datetime64_any_dtype(editable_df[column]):
+                    _min = editable_df[column].min()
+                    _max = editable_df[column].max()
+                    selected_dates = st.date_input(f"Filter {column}", [_min, _max], min_value=_min, max_value=_max, key=f"date_{column}")
+                    if len(selected_dates) == 2:
+                        df_filtered = df_filtered[df_filtered[column].between(
+                            pd.to_datetime(selected_dates[0]), pd.to_datetime(selected_dates[1])
+                        )]
+                else:
+                    case = st.selectbox(f"Case sensitive for {column}?", ["both", "upper", "lower"], key=f"case_{column}")
+                    search_term = st.text_input(f"Filter {column}", key=f"search_{column}")
+                    if search_term:
+                        if case == "upper":
+                            df_filtered = df_filtered[df_filtered[column].str.upper().str.contains(search_term.upper(), na=False)]
+                        elif case == "lower":
+                            df_filtered = df_filtered[df_filtered[column].str.lower().str.contains(search_term.lower(), na=False)]
+                        else:
+                            df_filtered = df_filtered[df_filtered[column].str.contains(search_term, case=False, na=False)]
+            editable_df = df_filtered
+            st.info(f"Applied column filters → {len(editable_df)} rows remaining.")
+
+        # ---- AgGrid configuration ----
+        grid_display_df = editable_df.drop(columns=["_status_plain"], errors="ignore")
+        gb = GridOptionsBuilder.from_dataframe(grid_display_df)
+
+        # flex=1 is the default "share" every column gets of the available width;
+        # columns below override that share so wide/narrow content is proportioned
+        # sensibly, but everything still always fits the screen width.
+        gb.configure_default_column(
+            editable=False,
+            wrapText=True,
+            autoHeight=True,
+            resizable=True,
+            suppressMovable=False,
+            flex=1,
+            minWidth=90,
+        )
+
+        col_flex = {
+            "Date of Inspection": (1.0, 110),
+            "Type of Inspection": (1.2, 140),
+            "Head": (1.0, 110),
+            "Sub Head": (1.2, 130),
+            "Location": (1.0, 100),
+            "Deficiencies Noted": (3.0, 260),   # gets the most room, but still bounded
+            "Inspection By": (1.3, 140),
+            "Action By": (1.3, 140),
+            "Feedback": (1.5, 160),
+            "User Feedback/Remark": (2.0, 180),
+            "Status": (0.8, 100),
+            TIMESTAMP_COL_NAME: (1.3, 150),
+        }
+        for col_name, (flex_val, min_w) in col_flex.items():
+            if col_name in grid_display_df.columns:
+                gb.configure_column(col_name, flex=flex_val, minWidth=min_w)
+
+        if "User Feedback/Remark" in grid_display_df.columns:
+            gb.configure_column(
+                "User Feedback/Remark",
+                editable=True, wrapText=True, autoHeight=True,
+                cellEditor="agTextCellEditor", cellEditorPopup=False,
+                cellEditorParams={"maxLength": 4000},
+                flex=2, minWidth=180,
             )
-    
-        # ---- Sub Head breakdown when Head is selected ----
-        if st.session_state.view_head_filter and not filtered.empty:
-            st.markdown("### Sub Head Distribution")
-            heads = ", ".join(st.session_state.view_head_filter)
-            type_display = ", ".join(st.session_state.view_type_filter) if st.session_state.view_type_filter else "All Types"
-            location_display = ", ".join(st.session_state.view_location_filter) if st.session_state.view_location_filter else "All Locations"
-            caption = [f"Date Range: {dr}", f"Department: {heads}", f"Type: {type_display}", f"Location: {location_display}"]
-            if st.session_state.view_sub_filter:
-                caption.append(f"Sub Head Filter: {', '.join(st.session_state.view_sub_filter)}")
-            render_pie_breakdown(filtered, "Sub Head", "Sub Head Breakdown", caption)
-    
-        # ---- Export filtered (read-only) records ----
-        export_df = filtered[[
-            "Date of Inspection", "Type of Inspection", "Location", "Head", "Sub Head",
-            "Deficiencies Noted", "Inspection By", "Action By", "Feedback", "User Feedback/Remark",
-            "Status", TIMESTAMP_COL_NAME
-        ]].copy()
-        export_df["Date of Inspection"] = pd.to_datetime(export_df["Date of Inspection"]).dt.date
+
+        gb.configure_column("_original_sheet_index", hide=True)
+        gb.configure_column("_sheet_row", hide=True)
+        gb.configure_grid_options(
+            singleClickEdit=True,
+            suppressHorizontalScroll=False,
+            enableCellTextSelection=False,   # or just delete this line
+            ensureDomOrder=True,
+        )
+        grid_options = gb.build()
+
+        st.markdown("#### 🚈 Inspection Details")
+        st.caption("Type your compliance in 'User Feedback/Remark' column. Use column headers to sort. Columns auto-fit the screen width — drag a header edge if you'd still like to fine-tune one.")
+        grid_response = AgGrid(
+            grid_display_df,
+            gridOptions=grid_options,
+            update_mode=GridUpdateMode.VALUE_CHANGED,
+            height=500,
+            allow_unsafe_jscode=True,
+            fit_columns_on_grid_load=True,
+            theme="streamlit",
+        )
+        edited_df = pd.DataFrame(grid_response["data"])
+
+        # ---- Export edited grid (plain-text Status so colouring matches) ----
+        export_cols = [c for c in valid_cols if c not in ["_original_sheet_index", "_sheet_row"]]
+        export_edited_df = edited_df[export_cols].copy()
+        export_edited_df["Status"] = edited_df["Status"].apply(strip_status_emoji)
+        export_edited_df["Date of Inspection"] = pd.to_datetime(export_edited_df["Date of Inspection"]).dt.date
+
         st.download_button(
-            "📥 Export Filtered Records to Excel",
-            data=build_excel_export(export_df, "Filtered Records"),
-            file_name="filtered_records.xlsx",
+            label="📥 Export Edited Records to Excel",
+            data=build_excel_export(export_edited_df, "Edited Records"),
+            file_name=f"edited_records_{pd.Timestamp.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True,
         )
-    
-        # ---------- EDITOR ----------
-        if not filtered.empty:
-            display_cols = [
-                "Date of Inspection", "Type of Inspection", "Head", "Sub Head", "Location",
-                "Deficiencies Noted", "Inspection By", "Action By", "Feedback",
-                "User Feedback/Remark", TIMESTAMP_COL_NAME
-            ]
-            valid_cols = [col for col in display_cols if col in filtered.columns]
-            if not valid_cols:
-                st.error("⚠️ No valid columns found in the DataFrame.")
-                st.stop()
-            if "Deficiencies Noted" not in valid_cols:
-                st.error("⚠️ 'Deficiencies Noted' column is required for search functionality.")
-                st.stop()
-    
-            editable_filtered = filtered.copy()
-            if "_original_sheet_index" not in editable_filtered.columns:
-                editable_filtered["_original_sheet_index"] = editable_filtered.index
-            if "_sheet_row" not in editable_filtered.columns:
-                editable_filtered["_sheet_row"] = editable_filtered.index + 2
-    
-            editable_df = editable_filtered[valid_cols + ["_original_sheet_index", "_sheet_row"]].copy()
-    
-            # Date shown as plain text (YYYY-MM-DD) so it can be typed/edited in the grid
-            if "Date of Inspection" in editable_df.columns:
-                editable_df["Date of Inspection"] = (
-                    pd.to_datetime(editable_df["Date of Inspection"], errors="coerce")
-                    .dt.strftime("%Y-%m-%d").fillna("")
-                )
-    
-            if "Feedback" in editable_df.columns and "User Feedback/Remark" in editable_df.columns:
-                editable_df.insert(
-                    editable_df.columns.get_loc("User Feedback/Remark") + 1,
-                    "Status",
-                    [get_status(r["Feedback"], r["User Feedback/Remark"]) for _, r in editable_df.iterrows()]
-                )
-                # Keep a plain-text copy for exports (emoji version is display-only in the grid)
-                editable_df["_status_plain"] = editable_df["Status"]
-                editable_df["Status"] = editable_df["Status"].apply(color_text_status)
-    
-            # ---- Global Search ----
-            st.markdown("#### 🔍 Search and Filter")
-            search_text = st.text_input("Search All Columns (case-insensitive)", "").strip().lower()
-            if search_text:
-                mask = editable_df[valid_cols].astype(str).apply(
-                    lambda col: col.str.contains(search_text, case=False, na=False)
-                ).any(axis=1)
-                editable_df = editable_df[mask].copy()
-                st.info(f"Found {len(editable_df)} matching rows after search.")
-    
-            # ---- Column filtering ----
-            max_cols = st.slider(
-                "Max columns to filter on",
-                1, len(valid_cols), min(10, len(valid_cols)),
-                key="max_cols_filter"
-            )
-            candidate_columns = valid_cols[:max_cols]
-            selected_columns = st.multiselect(
-                "Select columns to filter",
-                options=candidate_columns,
-                key="column_select_filter"
-            )
-    
-            if selected_columns:
-                df_filtered = editable_df.copy()
-                for column in selected_columns:
-                    col_dtype = editable_df[column].dtype
-                    if isinstance(col_dtype, pd.CategoricalDtype) or col_dtype == "object":
-                        unique_vals = sorted(editable_df[column].dropna().unique())
-                        selected_vals = st.multiselect(f"Filter {column}", unique_vals, key=f"filter_{column}")
-                        if selected_vals:
-                            df_filtered = df_filtered[df_filtered[column].isin(selected_vals)]
-                    elif is_numeric_dtype(editable_df[column]):
-                        _min = float(editable_df[column].min())
-                        _max = float(editable_df[column].max())
-                        step = (_max - _min) / 100 if _max != _min else 1
-                        selected_range = st.slider(f"Filter {column}", _min, _max, (_min, _max), step=step, key=f"range_{column}")
-                        df_filtered = df_filtered[df_filtered[column].between(selected_range[0], selected_range[1])]
-                    elif is_datetime64_any_dtype(editable_df[column]):
-                        _min = editable_df[column].min()
-                        _max = editable_df[column].max()
-                        selected_dates = st.date_input(f"Filter {column}", [_min, _max], min_value=_min, max_value=_max, key=f"date_{column}")
-                        if len(selected_dates) == 2:
-                            df_filtered = df_filtered[df_filtered[column].between(
-                                pd.to_datetime(selected_dates[0]), pd.to_datetime(selected_dates[1])
-                            )]
-                    else:
-                        case = st.selectbox(f"Case sensitive for {column}?", ["both", "upper", "lower"], key=f"case_{column}")
-                        search_term = st.text_input(f"Filter {column}", key=f"search_{column}")
-                        if search_term:
-                            if case == "upper":
-                                df_filtered = df_filtered[df_filtered[column].str.upper().str.contains(search_term.upper(), na=False)]
-                            elif case == "lower":
-                                df_filtered = df_filtered[df_filtered[column].str.lower().str.contains(search_term.lower(), na=False)]
+
+        # ---- Buttons ----
+        b1, b2 = st.columns(2)
+        submitted = b1.button("✅ Submit Feedback", use_container_width=True)
+        refresh_clicked = b2.button("🔄 Refresh Data", use_container_width=True)
+
+        if refresh_clicked:
+            with st.spinner("🔄 Refreshing data from Google Sheets..."):
+                st.session_state.df = load_data()
+            st.success("✅ Data refreshed successfully!")
+            st.rerun()
+
+        if submitted:
+            if st.session_state.get("feedback_submitting", False):
+                st.warning("⏳ Submission already in progress. Please wait...")
+            else:
+                st.session_state.feedback_submitting = True
+                try:
+                    with st.spinner("💾 Saving feedback to Google Sheet... Please do not refresh or close the page."):
+                        need_cols = {"_original_sheet_index", "User Feedback/Remark"}
+                        if not need_cols.issubset(edited_df.columns) or "Feedback" not in editable_filtered.columns:
+                            st.error("⚠️ Required columns are missing from the data.")
+                        else:
+                            orig = editable_filtered.set_index("_original_sheet_index")
+                            new_df = edited_df.set_index("_original_sheet_index")
+
+                            old_remarks = orig["User Feedback/Remark"].fillna("").astype(str)
+                            new_remarks = new_df["User Feedback/Remark"].fillna("").astype(str)
+
+                            common_ids = new_remarks.index.intersection(old_remarks.index)
+                            diff_mask = new_remarks.loc[common_ids] != old_remarks.loc[common_ids]
+                            changed_ids = diff_mask[diff_mask].index.tolist()
+
+                            if changed_ids:
+                                diffs = new_df.loc[changed_ids].copy()
+                                diffs["_sheet_row"] = orig.loc[changed_ids, "_sheet_row"].values
+
+                                for oid in changed_ids:
+                                    user_remark = new_df.loc[oid, "User Feedback/Remark"].strip()
+                                    if not user_remark:
+                                        continue
+                                    # Copy the remark into Feedback and clear the remark field
+                                    diffs.at[oid, "Feedback"] = user_remark
+                                    diffs.at[oid, "User Feedback/Remark"] = ""
+                                    st.session_state.df.at[oid, "Feedback"] = user_remark
+                                    st.session_state.df.at[oid, "User Feedback/Remark"] = ""
+
+                                update_feedback_column(diffs.reset_index())
+                                st.success(f"✅ Successfully updated {len(changed_ids)} record(s)!")
                             else:
-                                df_filtered = df_filtered[df_filtered[column].str.contains(search_term, case=False, na=False)]
-                editable_df = df_filtered
-                st.info(f"Applied column filters → {len(editable_df)} rows remaining.")
-    
-            # ---- AgGrid configuration ----
-            grid_display_df = editable_df.drop(columns=["_status_plain"], errors="ignore")
-            gb = GridOptionsBuilder.from_dataframe(grid_display_df)
-    
-            # EVERY column is editable by default (text editor, wraps, auto height)
-            gb.configure_default_column(
-                editable=True,
-                wrapText=True,
-                autoHeight=True,
-                resizable=True,
-                suppressMovable=False,
-                cellEditor="agLargeTextCellEditor",
-                cellEditorPopup=True,
-                cellEditorParams={"maxLength": 4000, "rows": 6, "cols": 50},
-                flex=1,
-                minWidth=90,
-            )
-    
-            col_flex = {
-                "Date of Inspection": (1.0, 110),
-                "Type of Inspection": (1.2, 140),
-                "Head": (1.0, 110),
-                "Sub Head": (1.2, 130),
-                "Location": (1.0, 100),
-                "Deficiencies Noted": (3.0, 260),
-                "Inspection By": (1.3, 140),
-                "Action By": (1.3, 140),
-                "Feedback": (1.5, 160),
-                "User Feedback/Remark": (2.0, 180),
-                "Status": (0.8, 100),
-                TIMESTAMP_COL_NAME: (1.3, 150),
-            }
-            for col_name, (flex_val, min_w) in col_flex.items():
-                if col_name in grid_display_df.columns:
-                    gb.configure_column(col_name, flex=flex_val, minWidth=min_w)
-    
-            # Status is calculated from Feedback / Remark -> read-only
-            if "Status" in grid_display_df.columns:
-                gb.configure_column("Status", editable=False)
-    
-            gb.configure_column("_original_sheet_index", hide=True, editable=False)
-            gb.configure_column("_sheet_row", hide=True, editable=False)
-            gb.configure_grid_options(
-                singleClickEdit=True,
-                suppressHorizontalScroll=False,
-                enableCellTextSelection=False,
-                ensureDomOrder=True,
-                stopEditingWhenCellsLoseFocus=True,
-            )
-            grid_options = gb.build()
-    
-            st.markdown("#### 🚈 Inspection Details")
-            st.caption(
-                "All fields are editable (click a cell to edit). Status is automatic. "
-                "Dates must be in YYYY-MM-DD format. Click '✅ Submit Changes' to save."
-            )
-            grid_response = AgGrid(
-                grid_display_df,
-                gridOptions=grid_options,
-                update_mode=GridUpdateMode.VALUE_CHANGED,
-                height=500,
-                allow_unsafe_jscode=True,
-                fit_columns_on_grid_load=True,
-                theme="streamlit",
-            )
-            edited_df = pd.DataFrame(grid_response["data"])
-    
-            # ---- Export edited grid (plain-text Status so colouring matches) ----
-            export_cols = [c for c in valid_cols if c not in ["_original_sheet_index", "_sheet_row"]]
-            export_edited_df = edited_df[export_cols].copy()
-            export_edited_df["Status"] = edited_df["Status"].apply(strip_status_emoji)
-            export_edited_df["Date of Inspection"] = pd.to_datetime(
-                export_edited_df["Date of Inspection"], errors="coerce"
-            ).dt.date
-    
-            st.download_button(
-                label="📥 Export Edited Records to Excel",
-                data=build_excel_export(export_edited_df, "Edited Records"),
-                file_name=f"edited_records_{pd.Timestamp.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
-            )
-    
-            # ---- Buttons ----
-            b1, b2 = st.columns(2)
-            submitted = b1.button("✅ Submit Changes", use_container_width=True)
-            refresh_clicked = b2.button("🔄 Refresh Data", use_container_width=True)
-    
-            if refresh_clicked:
-                with st.spinner("🔄 Refreshing data from Google Sheets..."):
-                    st.session_state.df = load_data()
-                st.success("✅ Data refreshed successfully!")
-                st.rerun()
-    
-            if submitted:
-                if st.session_state.get("feedback_submitting", False):
-                    st.warning("⏳ Submission already in progress. Please wait...")
-                else:
-                    st.session_state.feedback_submitting = True
-                    try:
-                        with st.spinner("💾 Saving changes to Google Sheet... Please do not refresh or close the page."):
-                            if "_original_sheet_index" not in edited_df.columns:
-                                st.error("⚠️ Required columns are missing from the data.")
-                            else:
-                                orig = editable_filtered.set_index("_original_sheet_index")
-                                new_df = edited_df.set_index("_original_sheet_index")
-    
-                                common_ids = new_df.index.intersection(orig.index)
-                                cols_to_check = [c for c in EDITABLE_COLS
-                                                 if c in valid_cols and c in new_df.columns and c in orig.columns]
-    
-                                cell_changes = []      # what gets written to Google Sheets
-                                changed_rows = set()
-                                invalid_dates = []
-    
-                                for col in cols_to_check:
-                                    old_vals = _norm_for_compare(orig.loc[common_ids], col)
-                                    new_vals = _norm_for_compare(new_df.loc[common_ids], col)
-                                    diff_ids = old_vals.index[old_vals != new_vals].tolist()
-    
-                                    for oid in diff_ids:
-                                        new_val = new_vals.loc[oid]
-    
-                                        # validate dates
-                                        if col == "Date of Inspection" and new_val:
-                                            if pd.isna(pd.to_datetime(new_val, errors="coerce")):
-                                                invalid_dates.append(new_val)
-                                                continue
-    
-                                        cell_changes.append({
-                                            "oid": oid,
-                                            "row": int(orig.loc[oid, "_sheet_row"]),
-                                            "col": col,
-                                            "value": new_val,
-                                        })
-                                        changed_rows.add(oid)
-    
-                                if invalid_dates:
-                                    st.error(f"❌ Invalid date(s): {', '.join(sorted(set(invalid_dates)))}. Use YYYY-MM-DD.")
-                                else:
-                                    # Workflow kept from before: a typed remark moves into Feedback
-                                    # (unless Feedback itself was edited in the same row) and the remark is cleared.
-                                    feedback_edited = {c["oid"] for c in cell_changes if c["col"] == "Feedback"}
-                                    for ch in list(cell_changes):
-                                        if (ch["col"] == "User Feedback/Remark" and ch["value"]
-                                                and ch["oid"] not in feedback_edited):
-                                            cell_changes.append({
-                                                "oid": ch["oid"], "row": ch["row"],
-                                                "col": "Feedback", "value": ch["value"],
-                                            })
-                                            ch["value"] = ""   # clear remark in the sheet
-    
-                                    if cell_changes:
-                                        # keep only the last value per (row, column)
-                                        final = {}
-                                        for ch in cell_changes:
-                                            final[(ch["row"], ch["col"])] = ch
-                                        cell_changes = list(final.values())
-    
-                                        update_cells_in_sheet(cell_changes)
-    
-                                        # keep session data in sync
-                                        for ch in cell_changes:
-                                            val = ch["value"]
-                                            if ch["col"] == "Date of Inspection":
-                                                val = pd.to_datetime(val, errors="coerce")
-                                            if ch["oid"] in st.session_state.df.index:
-                                                st.session_state.df.at[ch["oid"], ch["col"]] = val
-    
-                                        st.success(f"✅ Successfully updated {len(changed_rows)} record(s)!")
-                                        st.rerun()
-                                    else:
-                                        st.info("ℹ️ No changes detected.")
-                    except Exception as e:
-                        st.error(f"❌ Error during submission: {str(e)}")
-                    finally:
-                        st.session_state.feedback_submitting = False
-        else:
-            st.info("No deficiencies available to update at the moment.")
+                                st.info("ℹ️ No changes detected in the feedback.")
+                except Exception as e:
+                    st.error(f"❌ Error during submission: {str(e)}")
+                finally:
+                    st.session_state.feedback_submitting = False
+    else:
+        st.info("No deficiencies available to update at the moment.")
+
 # =========================================================================
 # FOOTER
 # =========================================================================
@@ -2449,12 +2212,12 @@ with tabs[2]:
                                 )
 
 with tabs[3]:
-   
+
     # ---------------------------------------------------------------------------
     # Import unified dashboard module (same folder or on PYTHONPATH)
     # ---------------------------------------------------------------------------
     import railway_safety_unified as rs
-    
+
     # ---------------------------------------------------------------------------
     # Department catalogue
     # key → (label, detailed_key, general_key)
@@ -2473,7 +2236,7 @@ with tabs[3]:
         "snt": ("S&T / Signal & Telecom", "snt", "snt"),
         "gsu": ("GSU","gsu", "gsu"),
     }
-    
+
     # Expected output filenames from detailed generators (may vary slightly)
     DETAILED_OUT_HINTS = {
         "elect_g": "ELECT_G",
@@ -2491,12 +2254,12 @@ with tabs[3]:
         "operating": "OPERATING",
         "commercial": "COMMERCIAL",
     }
-    
-    
+
+
     # =============================================================================
     # Helpers
     # =============================================================================
-    
+
     def resolve_output_paths() -> Tuple[Path, Path, Path]:
         """Just resolve the base/logo/output folder from the unified module.
         No Excel-file resolution is needed any more — Smart Analysis now reads
@@ -2506,8 +2269,8 @@ with tabs[3]:
         out = Path(rs.OUTPUT_FOLDER)
         out.mkdir(parents=True, exist_ok=True)
         return base, logo, out
-    
-    
+
+
     def normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
         df = df.copy()
         df.columns = df.columns.astype(str).str.strip().str.replace(r"\s+", " ", regex=True)
@@ -2519,8 +2282,8 @@ with tabs[3]:
                 df["Date of Inspection"], errors="coerce", dayfirst=True
             )
         return df
-    
-    
+
+
     @st.cache_data(ttl=30, show_spinner=False)
     def load_smart_analysis_data() -> pd.DataFrame:
         """Pull the live deficiencies Google Sheet (via the same `load_data()`
@@ -2549,8 +2312,8 @@ with tabs[3]:
 
         df["Status"] = df.apply(_row_status, axis=1)
         return df
-    
-    
+
+
     def filter_by_date(
         df: pd.DataFrame,
         start: Optional[date],
@@ -2564,8 +2327,8 @@ with tabs[3]:
         if end is not None:
             out = out[out["Date of Inspection"] <= pd.Timestamp(end) + pd.Timedelta(days=1) - pd.Timedelta(seconds=1)]
         return out
-    
-    
+
+
     def apply_report_period(start: date, end: date) -> None:
         """Update REPORT_MONTHS / YEAR / titles in unified module for this run."""
         months = sorted(set(
@@ -2577,7 +2340,7 @@ with tabs[3]:
             pd.date_range(start=start, end=end, freq="D").year.tolist()
         ))
         year = years[-1] if years else start.year
-    
+
         rs.REPORT_MONTHS = months
         rs.REPORT_YEAR = year
         # Rebuild month labels for this year
@@ -2594,8 +2357,8 @@ with tabs[3]:
         rs.PERIOD_TEXT = (
             f"PERFORMANCE PERIOD: {start.strftime('%d %b %Y')} to {end.strftime('%d %b %Y')}"
         )
-    
-    
+
+
     def write_temp_excel(df: pd.DataFrame) -> Path:
         """Write filtered frame to a temp xlsx used by generators."""
         tmp = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False)
@@ -2603,8 +2366,8 @@ with tabs[3]:
         path = Path(tmp.name)
         df.to_excel(path, index=False)
         return path
-    
-    
+
+
     def head_filter_for_dept(df: pd.DataFrame, dept_key: str) -> pd.DataFrame:
         """Rough head filter for Excel exports (not used to change generator logic)."""
         if "Head" not in df.columns:
@@ -2643,8 +2406,8 @@ with tabs[3]:
             ab = sub["Action By"].fillna("").astype(str).str.upper().str.replace(" ", "", regex=False)
             sub = sub[ab.str.replace("\\", "/", regex=False) == den.replace("\\", "/")]
         return sub
-    
-    
+
+
     def classify_status_series(s: pd.Series) -> pd.Series:
         """The 'Status' column arriving here was already bucketed into
         Resolved / Pending / No Response by load_smart_analysis_data(),
@@ -2652,8 +2415,8 @@ with tabs[3]:
         View Records tab — so this just normalises stray blanks instead
         of re-classifying free text."""
         return s.fillna("Pending").astype(str).str.strip().replace({"": "Pending"})
-    
-    
+
+
     def _original_columns(df: pd.DataFrame) -> List[str]:
         """Prefer original source columns; drop helper columns we may have added."""
         drop = {"STATUS_GROUP", "Month", "Year", "Date", "Location_Clean",
@@ -2663,8 +2426,8 @@ with tabs[3]:
                 "Running Room Keyword"}
         cols = [c for c in df.columns if c not in drop]
         return cols if cols else list(df.columns)
-    
-    
+
+
     def _safe_sheet_name(name: str, used: set) -> str:
         """Excel sheet name max 31 chars, unique."""
         base = str(name).strip() or "Sheet"
@@ -2678,8 +2441,8 @@ with tabs[3]:
             i += 1
         used.add(candidate)
         return candidate
-    
-    
+
+
     def build_subhead_package(df: pd.DataFrame, dept_key: str) -> dict:
         """
         Returns dict:
@@ -2701,7 +2464,7 @@ with tabs[3]:
             empty["summary_xlsx"] = buf.getvalue()
             empty["full_xlsx"] = buf.getvalue()
             return empty
-    
+
         work = work.copy()
         work["Sub Head"] = work["Sub Head"].fillna("").astype(str).str.strip()
         work = work[work["Sub Head"] != ""].copy()
@@ -2711,9 +2474,9 @@ with tabs[3]:
             work["STATUS_GROUP"] = classify_status_series(work["Status"])
         else:
             work["STATUS_GROUP"] = "Pending"
-    
+
         orig_cols = _original_columns(work)
-    
+
         # --- Summary only (no All_Records sheet) ---
         summary = (
             work.groupby("Sub Head")
@@ -2728,20 +2491,20 @@ with tabs[3]:
         )
         if len(summary):
             summary["% Resolved"] = (summary["Resolved"] / summary["Total"] * 100).round(2)
-    
+
         month_sheet = None
         if "Month" in work.columns:
             month_sheet = (
                 work.groupby(["Sub Head", "Month"]).size().unstack(fill_value=0).reset_index()
             )
-    
+
         buf = io.BytesIO()
         with pd.ExcelWriter(buf, engine="openpyxl") as writer:
             summary.to_excel(writer, sheet_name="SubHead_Summary", index=False)
             if month_sheet is not None:
                 month_sheet.to_excel(writer, sheet_name="SubHead_By_Month", index=False)
         summary_bytes = buf.getvalue()
-    
+
         # --- One Excel per Sub Head (original columns only) ---
         per_subhead = []
         for sh in summary["Sub Head"].tolist():
@@ -2750,12 +2513,12 @@ with tabs[3]:
             part.to_excel(b, index=False, sheet_name="Records")
             safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(sh))[:40]
             per_subhead.append({"name": str(sh), "file": f"{safe}_Records.xlsx", "bytes": b.getvalue()})
-    
+
         # --- Full department records (original columns) ---
         full_buf = io.BytesIO()
         work[orig_cols].to_excel(full_buf, index=False, sheet_name="Full_Records")
         full_bytes = full_buf.getvalue()
-    
+
         # Also one workbook with each sub-head as its own sheet + Full at end
         multi = io.BytesIO()
         used = set()
@@ -2771,15 +2534,15 @@ with tabs[3]:
                 part.to_excel(writer, sheet_name=sname, index=False)
             work[orig_cols].to_excel(writer, sheet_name=_safe_sheet_name("FULL_RECORDS", used), index=False)
         multi_bytes = multi.getvalue()
-    
+
         return {
             "summary_xlsx": summary_bytes,
             "per_subhead": per_subhead,
             "full_xlsx": full_bytes,
             "combined_xlsx": multi_bytes,  # summary + one sheet per sub-head + full
         }
-    
-    
+
+
     def build_pending_excel(df: pd.DataFrame, dept_key: str) -> bytes:
         """Pending + No Response records in ORIGINAL Excel column format."""
         work = head_filter_for_dept(df, dept_key)
@@ -2789,17 +2552,17 @@ with tabs[3]:
                 buf, index=False
             )
             return buf.getvalue()
-    
+
         work = work.copy()
         if "Status" in work.columns:
             work["STATUS_GROUP"] = classify_status_series(work["Status"])
         else:
             work["STATUS_GROUP"] = "Pending"
-    
+
         pending = work[work["STATUS_GROUP"].isin(["Pending", "No Response"])].copy()
         orig_cols = _original_columns(pending)
         out = pending[orig_cols] if len(pending) else pd.DataFrame(columns=orig_cols)
-    
+
         buf = io.BytesIO()
         with pd.ExcelWriter(buf, engine="openpyxl") as writer:
             out.to_excel(writer, sheet_name="Pending_Records", index=False)
@@ -2808,8 +2571,8 @@ with tabs[3]:
                 summary = pending.groupby("STATUS_GROUP").size().reset_index(name="Count")
                 summary.to_excel(writer, sheet_name="Summary", index=False)
         return buf.getvalue()
-    
-    
+
+
     def find_latest_image(out_dir: Path, hint: str, after_ts: float) -> Optional[Path]:
         """Find newest PNG in output folder matching hint, created after after_ts."""
         if not out_dir.exists():
@@ -2828,8 +2591,8 @@ with tabs[3]:
         if not candidates:
             return None
         return max(candidates, key=lambda p: p.stat().st_mtime)
-    
-    
+
+
     def general_output_name(dept_key: str) -> str:
         """Expected general PNG name from master_code naming."""
         head_map = {
@@ -2846,13 +2609,13 @@ with tabs[3]:
             "snt": "SIGNAL_AND_TELECOM_Analysis.png",
         }
         return head_map.get(dept_key, f"{dept_key}_Analysis.png")
-    
-    
+
+
     # =============================================================================
     # Streamlit page
     # =============================================================================
 
-    
+
     st.markdown(
         """
         <style>
@@ -2866,25 +2629,25 @@ with tabs[3]:
         """,
         unsafe_allow_html=True,
     )
-    
+
     st.markdown(
         '<div class="main-title">🚆 Safety Deficiencies Dashboard</div>'
         '<div class="sub-title">Indian Railways · Solapur Division · Central Railway</div>',
         unsafe_allow_html=True,
     )
-    
+
     base, logo_path, out_dir = resolve_output_paths()
-    
+
     # ---- Sidebar / controls ----
     with st.sidebar:
         st.header("⚙️ Settings")
-    
+
         st.subheader("Data source")
         st.success("🔗 Connected live to the Google Sheet — no upload needed.")
         if st.button("🔄 Refresh data from Google Sheet", key="smart_refresh_btn", use_container_width=True):
             load_smart_analysis_data.clear()
             st.rerun()
-    
+
         st.subheader("1. Department")
         dept_options = {k: v[0] for k, v in DEPARTMENTS.items()}
         selected_keys = st.multiselect(
@@ -2893,7 +2656,7 @@ with tabs[3]:
             format_func=lambda k: dept_options[k],
             default=["operating"],
         )
-    
+
         st.subheader("2. Date range")
         col_a, col_b = st.columns(2)
         with col_a:
@@ -2903,7 +2666,7 @@ with tabs[3]:
         if start_date > end_date:
             st.error("From date must be on or before To date.")
             st.stop()
-    
+
         st.subheader("3. Analysis type")
         mode = st.radio(
             "Generate",
@@ -2911,33 +2674,33 @@ with tabs[3]:
             index=0,
             help="Detailed = combinations.py style · General = master_code.py (PIL) style",
         )
-    
+
         run_btn = st.button("▶ Generate dashboards", type="primary", use_container_width=True)
-    
+
     # ---- Load live data straight from the Google Sheet ----
     try:
         raw_df = load_smart_analysis_data()
     except Exception as e:
         st.error(f"Failed to load data from Google Sheets: {e}")
         st.stop()
-    
+
     filtered_df = filter_by_date(raw_df, start_date, end_date)
-    
+
     with st.expander("📊 Data preview (after date filter)", expanded=False):
         st.write(
             f"Total rows in sheet: **{len(raw_df)}** · "
             f"After date filter ({start_date} → {end_date}): **{len(filtered_df)}**"
         )
         st.dataframe(filtered_df.head(30), use_container_width=True)
-    
+
     if not selected_keys:
         st.info("Select at least one department in the sidebar.")
         st.stop()
-    
+
     if not run_btn and "results" not in st.session_state:
         st.info("Choose options on the left, then click **Generate dashboards**.")
         st.stop()
-    
+
     # ---- Generate ----
     if run_btn:
         results: List[dict] = []
@@ -2950,7 +2713,7 @@ with tabs[3]:
         out_dir.mkdir(parents=True, exist_ok=True)
         # Clear general cache so it reloads filtered file
         rs._cached_df = None
-    
+
         progress = st.progress(0.0, text="Starting…")
         n = len(selected_keys)
         for i, key in enumerate(selected_keys):
@@ -2967,12 +2730,12 @@ with tabs[3]:
                 "pending_xlsx": None,
             }
             t0 = datetime.now().timestamp()
-    
+
             # Force both families to use the same filtered / uploaded Excel
             excel_arg = str(temp_excel)
             rs.EXCEL_FILE = temp_excel
             rs._cached_df = None
-    
+
             # Detailed — call with excel= explicitly (defaults are bound at import time)
             if mode in ("Both", "Detailed only") and detailed_key:
                 try:
@@ -3014,7 +2777,7 @@ with tabs[3]:
                     found = find_latest_image(out_dir, hint, t0)
                     if found:
                         item["detailed_path"] = str(found)
-    
+
             # General (PIL) — already passed excel=
             if mode in ("Both", "General only") and general_key:
                 try:
@@ -3025,7 +2788,7 @@ with tabs[3]:
                     expected = out_dir / general_output_name(key)
                     if expected.exists():
                         item["general_path"] = str(expected)
-    
+
             # Excel downloads + on-page tables (from filtered data)
             item["subhead_pkg"] = None
             item["pending_xlsx"] = None
@@ -3080,9 +2843,9 @@ with tabs[3]:
                     item["pending_df"] = work.head(0)
             except Exception as exc:
                 item["general_error"] = (item["general_error"] or "") + f" | Pending Excel: {exc}"
-    
+
             results.append(item)
-    
+
         progress.progress(1.0, text="Done")
         st.session_state["results"] = results
         st.session_state["period"] = (str(start_date), str(end_date))
@@ -3090,24 +2853,24 @@ with tabs[3]:
             os.unlink(temp_excel)
         except OSError:
             pass
-    
+
     # ---- Display results ----
     results = st.session_state.get("results", [])
     period = st.session_state.get("period", ("", ""))
-    
+
     if not results:
         st.warning("No results yet.")
         st.stop()
-    
+
     st.success(
         f"Generated for period **{period[0]} → {period[1]}** · "
         f"{len(results)} department(s)"
     )
-    
+
     for item in results:
         st.markdown("---")
         st.subheader(f"📁 {item['label']}")
-    
+
         # ----- DETAILED -----
         if mode in ("Both", "Detailed only") or item.get("detailed_path") or item.get("subhead_pkg"):
             st.markdown("### 🔎 Detailed Analysis")
@@ -3126,7 +2889,7 @@ with tabs[3]:
                     )
             elif mode in ("Both", "Detailed only"):
                 st.warning("Detailed image not available.")
-    
+
             pkg = item.get("subhead_pkg") or {}
             # --- Show tables on page + download options ---
             if item.get("summary_df") is not None and len(item["summary_df"]):
@@ -3140,7 +2903,7 @@ with tabs[3]:
                         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         key=f"dl_sum_{item['key']}",
                     )
-    
+
             per_dfs = item.get("per_subhead_dfs") or []
             per_bytes = (pkg.get("per_subhead") or []) if pkg else []
             if per_dfs:
@@ -3165,7 +2928,7 @@ with tabs[3]:
                             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                             key=f"dl_sh_{item['key']}_{i}",
                         )
-    
+
             if item.get("full_df") is not None and len(item["full_df"]):
                 st.markdown("#### Full recorded data (this department)")
                 st.dataframe(item["full_df"], use_container_width=True, hide_index=True)
@@ -3185,7 +2948,7 @@ with tabs[3]:
                         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         key=f"dl_comb_{item['key']}",
                     )
-    
+
         # ----- GENERAL -----
         if mode in ("Both", "General only") or item.get("general_path") or item.get("pending_xlsx"):
             st.markdown("### 📋 General Analysis")
@@ -3204,7 +2967,7 @@ with tabs[3]:
                     )
             elif mode in ("Both", "General only"):
                 st.warning("General image not available.")
-    
+
             if item.get("pending_df") is not None:
                 st.markdown("#### Pending / No Response records")
                 if len(item["pending_df"]):
@@ -3227,6 +2990,6 @@ with tabs[3]:
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     key=f"dl_pend_{item['key']}",
                 )
-    
+
     st.markdown("---")
     st.caption("Source: SARAL · Solapur Division, Central Railway · Generated via Streamlit UI")
