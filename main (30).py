@@ -1439,30 +1439,30 @@ def load_data():
         "User Feedback/Remark", TIMESTAMP_COL_NAME
     ]
     try:
-    data = sheet.get_all_values()
-
-    if not data or len(data) < 2:
-        st.warning("No data found in Google Sheet. Returning empty DataFrame.")
-        return pd.DataFrame(columns=REQUIRED_COLS)
-
-    headers = [c.strip() for c in data[0]]
-    df = pd.DataFrame(data[1:], columns=headers)
-
-    for col in REQUIRED_COLS:
-        if col not in df.columns:
-            df[col] = ""
-
-    df["Date of Inspection"] = pd.to_datetime(
-        df["Date of Inspection"], errors="coerce"
-    )
-
-    df["Location"] = (
-        df["Location"].astype(str).str.strip().str.upper()
-    )
-
-    df["_sheet_row"] = df.index + 2
-
-    return df
+        data = sheet.get_all_values()
+    
+        if not data or len(data) < 2:
+            st.warning("No data found in Google Sheet. Returning empty DataFrame.")
+            return pd.DataFrame(columns=REQUIRED_COLS)
+    
+        headers = [c.strip() for c in data[0]]
+        df = pd.DataFrame(data[1:], columns=headers)
+    
+        for col in REQUIRED_COLS:
+            if col not in df.columns:
+                df[col] = ""
+    
+        df["Date of Inspection"] = pd.to_datetime(
+            df["Date of Inspection"], errors="coerce"
+        )
+    
+        df["Location"] = (
+            df["Location"].astype(str).str.strip().str.upper()
+        )
+    
+        df["_sheet_row"] = df.index + 2
+    
+        return df
 
 except Exception as e:
     st.error(f"❌ Error loading Google Sheet: {str(e)}")
